@@ -1,0 +1,136 @@
+// Android 配置 — cargo-ndk 交叉编译 Rust 后端
+//
+// 见 docs/plan/plan.md § 四、Android 交叉编译
+//
+// 目标 ABI 通过 -PrustAbis=... 或环境变量 RUST_ABIS 覆盖；默认仅 arm64-v8a。
+// 例：./gradlew assembleRelease -PrustAbis=arm64-v8a,x86_64
+//     RUST_ABIS=arm64-v8a,armeabi-v7a,x86_64 ./gradlew assembleDebug
+// 跳过 Rust 重新编译（如 CI 已注入预编译 .so）：-PskipCargoBuild=true
+
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+// ─── Rust ABI / 构建模式解析 ───
+def resolveRustAbis() {
+    def fromProp = project.findProperty("rustAbis")
+    def fromEnv  = System.getenv("RUST_ABIS")
+    def raw = (fromProp ?: fromEnv ?: "arm64-v8a").toString()
+    return raw.split("[,\\s]+").findAll { it && !it.isEmpty() }
+}
+
+def rustAbis = resolveRustAbis()
+def skipCargoBuild = (project.findProperty("skipCargoBuild") ?: "false").toString().toBoolean()
+
+android {
+    namespace = "com.example.voice_translator"
+    compileSdk = 34
+    ndkVersion = "26.1.10909125"
+
+    defaultConfig {
+        applicationId = "com.example.voice_translator"
+        minSdk = 24            // sherpa-onnx 要求 Android 7+
+        targetSdk = 34
+        versionCode = 1
+        versionName = "0.1.0"
+
+        ndk {
+            // 真机 arm64-v8a，模拟器加 x86_64；armv7 可选
+            abiFilters(*rustAbis.toArray(new String[0]))
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildTypes {
+        release {
+            // TODO: 上线前接 release 签名
+            signingConfig = signingConfigs.debug
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+        debug {
+            // FRB 调试态：保留符号表方便 stack trace
+            minifyEnabled = false
+            shrinkResources = false
+        }
+    }
+
+    // 把 cargo-ndk 输出的 .so 打进 APK
+    sourceSets {
+        main.jniLibs.srcDirs += "src/main/jniLibs"
+    }
+
+    // 不压缩 .so：sherpa-onnx 大库压缩反而拖慢加载
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+// ─── Rust 编译 hook ───
+//
+// 每个 ABI 一个独立 task 方便 Gradle 并行：
+//   ./gradlew -Pandroid.useAndroidX=true cargoBuildArm64 cargoBuildX86_64 --parallel
+// 默认 preBuild 串行调用，由 cargo-ndk 内部并行 codegen。
+//
+// 注：build type (debug/release) 在 preBuild 阶段尚不可靠地区分；
+// 这里恒用 --release（plan 推荐），如需 debug 自己跑 scripts/build_android.sh。
+
+def abiToRustTarget = [
+    "arm64-v8a"   : "aarch64-linux-android",
+    "armeabi-v7a" : "armv7-linux-androideabi",
+    "x86_64"      : "x86_64-linux-android",
+    "x86"         : "i686-linux-android",
+]
+
+def cargoTaskNames = []
+rustAbis.each { abi ->
+    def rustTarget = abiToRustTarget[abi]
+    if (rustTarget == null) {
+        logger.warn("Unknown ABI '${abi}', skipping cargo-ndk task registration")
+        return
+    }
+    def taskName = "cargoBuild_" + abi.replace("-", "_")
+    cargoTaskNames << taskName
+    tasks.register(taskName, Exec) {
+        group = "rust"
+        description = "cargo-ndk build for ABI ${abi} → src/main/jniLibs/${abi}"
+        workingDir = file("../../rust")
+        // cargo-ndk 会把 .so 输出到 -o 目录下对应 ABI 子目录
+        commandLine "cargo", "ndk",
+            "-t", abi,
+            "-o", "../android/app/src/main/jniLibs",
+            "build", "--release"
+        // 同名输出文件：让 Gradle 的 incremental 不要乱删
+        outputs.upToDateWhen { false }
+        onlyIf { !skipCargoBuild }
+    }
+}
+
+tasks.register("cargoBuildAll") {
+    group = "rust"
+    description = "Build Rust .so for all configured ABIs: ${rustAbis}"
+    dependsOn cargoTaskNames
+}
+
+afterEvaluate {
+    if (tasks.findByName("preBuild") != null && !skipCargoBuild) {
+        preBuild.dependsOn("cargoBuildAll")
+    }
+}
+
+flutter {
+    source = "../.."
+}

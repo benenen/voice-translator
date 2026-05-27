@@ -1,0 +1,11 @@
+# flutter_rust_bridge codegen 配置
+# 生成命令：flutter_rust_bridge_codegen generate
+#
+# rust/src/api.rs 中的 pub fn 会被扫描并生成 Dart binding
+
+rust_input: crate::api
+dart_output: lib/services/frb_generated.dart
+rust_root: rust/
+dart_entrypoint_class_name: VoiceTranslator
+enable_lifetime: true
+type_64bit_int: true

@@ -117,3 +117,25 @@ app.*.symbols
 !**/ios/**/default.perspectivev3
 !/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages
 !/dev/ci/**/Gemfile.lock
+
+# ─── Rust 后端 ───────────────────────────────────────────────────────────
+# Cargo 构建产物（任意层级）
+**/target/
+**/*.rs.bk
+
+# Cargo 本地配置（可能含 registry token）
+.cargo/credentials
+.cargo/credentials.toml
+
+# 本工程是 cdylib 应用，保留 Cargo.lock；line 3 的 *.lock 会误伤，显式放行
+!**/Cargo.lock
+
+# cargo-ndk 输出的 .so（由构建脚本注入，不进版本控制）
+**/android/app/src/main/jniLibs/
+
+# sherpa-onnx-sys 在 build.rs 里抓的预编译静态库缓存
+SHERPA_ONNX_LIB_DIR/
+sherpa-onnx-*.tar.bz2
+
+# Claude Code 多 agent worktree 隔离目录
+.claude/worktrees/

@@ -1,0 +1,58 @@
+# iOS 配置占位
+# 见 docs/plan/plan.md § iOS 交叉编译（后续）
+
+platform :ios, '13.0'
+ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+project 'Runner', {
+  'Debug' => :debug,
+  'Profile' => :release,
+  'Release' => :release,
+}
+
+def flutter_root
+  generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
+  unless File.exist?(generated_xcode_build_settings_path)
+    raise "#{generated_xcode_build_settings_path} must exist. Run `flutter pub get` first."
+  end
+  File.foreach(generated_xcode_build_settings_path) do |line|
+    matches = line.match(/FLUTTER_ROOT\=(.*)/)
+    return matches[1].strip if matches
+  end
+  raise "FLUTTER_ROOT not found"
+end
+
+require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+flutter_ios_podfile_setup
+
+target 'Runner' do
+  use_frameworks!
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+
+  # ─── sherpa-onnx iOS（plan iOS 适配占位）───
+  #
+  # sherpa-onnx 官方提供 xcframework 预编译产物，通常有两种接入方式：
+  #
+  # 方式 1：CocoaPods（如官方发布 podspec）
+  #   pod 'sherpa-onnx', '~> 1.13'
+  #
+  # 方式 2：直接拉 xcframework（更稳，目前 plan 推荐）
+  #   1. 从 https://github.com/k2-fsa/sherpa-onnx/releases 下载
+  #      sherpa-onnx-vX.Y.Z-ios.xcframework.zip
+  #   2. 解压到 ios/Frameworks/sherpa-onnx.xcframework
+  #   3. 在 Xcode → Runner target → Frameworks 中拖入
+  #   4. 取消下面这行的注释：
+  # pod 'sherpa-onnx', :path => 'Frameworks/sherpa-onnx.xcframework'
+  #
+  # voice_translator_rust 静态库由 cargo-xcode 或 build_ios.sh 中 lipo
+  # 合并 aarch64-apple-ios + x86_64-apple-ios-sim 后链接进 Runner。
+
+  # ─── 麦克风权限 ───
+  # 已在 ios/Runner/Info.plist 添加 NSMicrophoneUsageDescription，无须在此声明
+end
+
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    flutter_additional_ios_build_settings(target)
+  end
+end
